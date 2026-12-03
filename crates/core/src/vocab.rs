@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 
 use crate::model::Node;
 use crate::names::{Kind, Names, def_ns};
-use crate::report::Report;
+use crate::report::{Report, md_code, md_line};
 
 /// The id of the overview node: by convention the first thing a new reader should see.
 pub const OVERVIEW_ID: &str = "overview";
@@ -557,7 +557,7 @@ pub fn agent_index(report: &Report, write: bool) -> String {
     let v = vocab(report);
     let mut head = String::new();
     match overview(report) {
-        Some((title, text)) => head.push_str(&format!("# About this project: {title}\n\n{}\n\n---\n\n", if text.is_empty() { "_The overview node is empty._" } else { &text })),
+        Some((title, text)) => head.push_str(&format!("# About this project: {}\n\n{}\n\n---\n\n", md_line(&title), if text.is_empty() { "_The overview node is empty._" } else { &text })),
         None if write => head.push_str(&format!(
             "> This project has no overview yet. If you learn what it is for, write it down: create a node with id `{OVERVIEW_ID}` (type `overview`) and fill in its fields: {}. The body takes anything else. It is shown here to everyone who connects.\n\n",
             OVERVIEW_FIELDS.iter().map(|f| f.0).collect::<Vec<_>>().join(", ")
@@ -567,7 +567,7 @@ pub fn agent_index(report: &Report, write: bool) -> String {
     if let Some(text) = conventions(report) {
         head.push_str(&format!("{text}\n\n---\n\n"));
     }
-    let mut index = report.index();
+    let mut index = report.index_brief();
     while index.ends_with('\n') {
         index.pop();
     }
@@ -593,23 +593,34 @@ pub fn agent_index(report: &Report, write: bool) -> String {
         let list = if here.is_empty() {
             "no type is tied to this plane; see describe_types".to_string()
         } else {
-            here.iter().map(|n| format!("`{n}` ({})", count(n))).collect::<Vec<_>>().join(", ")
+            capped(here.iter().map(|n| format!("{} ({})", md_code(n), count(n))).collect())
         };
-        lines.push(format!("- `{}` {}{scratch}: {list}", p.id, p.title));
+        lines.push(format!("- {} {}{scratch}: {list}", md_code(&p.id), md_line(&p.title)));
     }
     let rest: Vec<String> =
-        v.types.keys().filter(|n| !placed.contains(*n)).map(|n| format!("`{n}` ({})", count(n))).collect();
+        v.types.keys().filter(|n| !placed.contains(*n)).map(|n| format!("{} ({})", md_code(n), count(n))).collect();
     if !rest.is_empty() {
-        lines.push(format!("- no plane recorded: {}", rest.join(", ")));
+        lines.push(format!("- no plane recorded: {}", capped(rest)));
     }
     if !v.link_types.is_empty() {
         lines.push(String::new());
-        lines.push(format!(
-            "Link types: {}",
-            v.link_types.keys().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")
-        ));
+        lines.push(format!("Link types: {}", capped(v.link_types.keys().map(|n| md_code(n)).collect())));
     }
     head + &index + &lines.join("\n") + "\n"
+}
+
+/// The most types or link types the index names in one list before it says how many more there are: a project's own vocabulary can be
+/// as long as its author likes, and `describe_types` is the place to read all of it.
+const MOST_NAMES: usize = 40;
+
+fn capped(mut names: Vec<String>) -> String {
+    let more = names.len().saturating_sub(MOST_NAMES);
+    names.truncate(MOST_NAMES);
+    let mut s = names.join(", ");
+    if more > 0 {
+        s.push_str(&format!(", …and {more} more (`describe_types` lists them)"));
+    }
+    s
 }
 
 /// Closest names, for "did you mean".
