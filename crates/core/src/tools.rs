@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 
 use crate::model::Node;
 use crate::ops::rename_node;
-use crate::report::{Report, node_to_json};
+use crate::report::{Report, findings_list, node_to_json, result_json};
+use crate::rules::Status;
+use crate::structure::Finding;
 use crate::vocab;
 
 /// Run the tool `name` over `report`. `None` means this module has no such tool, so the host may offer its own.
@@ -20,7 +22,7 @@ use crate::vocab;
 /// `get_index` takes a host-set `_write` flag, so a read-only agent is not asked to write an overview.
 pub fn call(report: &Report, name: &str, args: &Value) -> Option<Result<Value, String>> {
     Some(match name {
-        "check" => Ok(check_summary(report)),
+        "check" => Ok(check_summary(report, args)),
         "get_index" => Ok(json!(vocab::agent_index(report, args["_write"].as_bool().unwrap_or(false)))),
         "describe_types" => Ok(vocab::describe_types(report, args)),
         "_prepare" => Ok(vocab::prepare(report, &args["node"], args["is_new"].as_bool().unwrap_or(true))),
@@ -35,38 +37,61 @@ pub fn call(report: &Report, name: &str, args: &Value) -> Option<Result<Value, S
 }
 
 fn failed_rules(report: &Report) -> Vec<Value> {
-    report.to_json()["results"].as_array().into_iter().flatten().filter(|r| r["status"] == "fail").cloned().collect()
+    report.evaluation.results.iter().filter(|r| r.status == Status::Fail).map(result_json).collect()
 }
 
-fn check_summary(report: &Report) -> Value {
-    let j = report.to_json();
-    json!({
+/// The most of each kind of finding `check` lists unless the caller asks for more. A project can fail one check for every node and
+/// rule, which is thousands of lines for an agent to read, so `check` gives the count of each and the first of them.
+const CHECK_DEFAULT: usize = 50;
+const CHECK_MAX: usize = 500;
+
+fn check_summary(report: &Report, args: &Value) -> Value {
+    let (limit, _) = window(args, CHECK_DEFAULT, CHECK_MAX);
+    let (load_errors, errors, warnings) =
+        (report.load_errors_list(), findings_list(&report.structure.errors), findings_list(&report.structure.warnings));
+    let (failed, ghosts) = (failed_rules(report), report.ghosts_list());
+    let totals = json!({
+        "load_errors": load_errors.len(), "errors": errors.len(), "warnings": warnings.len(),
+        "failed_rules": failed.len(), "ghosts": ghosts.len(),
+    });
+    let mut hidden = 0;
+    let mut first = |list: Vec<Value>| -> Value {
+        hidden += list.len().saturating_sub(limit);
+        Value::Array(list.into_iter().take(limit).collect())
+    };
+    let mut out = json!({
         "nodes": report.graph.len(),
-        "load_errors": j["load_errors"],
-        "structure": j["structure"],
-        "failed_rules": failed_rules(report),
-        "ghosts": j["ghosts"],
+        "load_errors": first(load_errors),
+        "structure": {"errors": first(errors), "warnings": first(warnings)},
+        "failed_rules": first(failed),
+        "ghosts": first(ghosts),
+        "totals": totals,
         "ok": report.exit_code() == 0,
-    })
+    });
+    if hidden > 0 {
+        out["more"] = json!(format!(
+            "{hidden} more findings are not listed (`totals` counts every kind). Pass a larger `limit` (up to {CHECK_MAX}), or call get_node for the findings about one node."
+        ));
+    }
+    out
 }
 
 /// How the project stands after a change: whole-model totals, and, given a node id, what the checks say about that node.
 pub fn standing(report: &Report, id: Option<&str>) -> Value {
-    let j = report.to_json();
-    let failed = failed_rules(report);
-    let about = |list: &Value| -> Vec<Value> {
-        list.as_array()
-            .map(|a| a.iter().filter(|f| id.is_some_and(|i| f["node"] == i || f["ref"] == i)).cloned().collect())
-            .unwrap_or_default()
-    };
+    let failing = report.evaluation.results.iter().filter(|r| r.status == Status::Fail);
     let mut out = json!({
-        "model": {"ok": report.exit_code() == 0, "errors": j["structure"]["errors"].as_array().map_or(0, Vec::len), "failed_rules": failed.len()},
+        "model": {"ok": report.exit_code() == 0, "errors": report.structure.errors.len(), "failed_rules": failing.clone().count()},
     });
-    if id.is_some() {
+    if let Some(i) = id {
+        let about = |list: &[Finding]| -> Vec<Value> {
+            let mine: Vec<Finding> =
+                list.iter().filter(|f| f.node == i || f.reference.as_deref() == Some(i)).cloned().collect();
+            findings_list(&mine)
+        };
         out["findings"] = json!({
-            "errors": about(&j["structure"]["errors"]),
-            "warnings": about(&j["structure"]["warnings"]),
-            "failed_rules": failed.iter().filter(|r| id.is_some_and(|i| r["node"] == i)).collect::<Vec<_>>(),
+            "errors": about(&report.structure.errors),
+            "warnings": about(&report.structure.warnings),
+            "failed_rules": failing.filter(|r| r.node == i).map(result_json).collect::<Vec<_>>(),
         });
     }
     out
@@ -94,32 +119,76 @@ fn get_node(report: &Report, args: &Value) -> Result<Value, String> {
     Ok(out)
 }
 
-fn is_under<'a>(report: &'a Report, mut id: &'a str, ancestor: &str) -> bool {
-    let mut hops = 0;
-    while let Some(parent) = report.graph.get(id).and_then(|n| n.parent.as_deref()) {
-        if parent == ancestor {
-            return true;
-        }
-        id = parent;
-        hops += 1;
-        if hops > report.graph.len() {
-            break; // a parent cycle; stop rather than loop forever
+/// Every node below `ancestor` (its children, theirs, and so on), found in one pass over the graph. Walking up from each node instead
+/// costs the depth of the tree for every node, which on a long chain is the square of its length. A parent cycle ends the walk.
+fn descendants<'a>(report: &'a Report, ancestor: &str) -> std::collections::HashSet<&'a str> {
+    let mut children: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
+    for n in report.graph.nodes() {
+        if let Some(p) = n.parent.as_deref() {
+            children.entry(p).or_default().push(n.id.as_str());
         }
     }
-    false
+    let mut found = std::collections::HashSet::new();
+    let mut todo = vec![ancestor];
+    while let Some(p) = todo.pop() {
+        for &c in children.get(p).into_iter().flatten() {
+            if found.insert(c) {
+                todo.push(c);
+            }
+        }
+    }
+    found
+}
+
+/// How many rows a list answers with when the caller names no `limit`, and the most it will ever give at once.
+/// A project can hold thousands of nodes, and an agent pays for every row it is handed.
+const LIST_DEFAULT: usize = 50;
+const LIST_MAX: usize = 200;
+
+/// One page of an answer: where it starts, how many came back, how many there are in all, and, only when there is more,
+/// where the next page starts. `next_offset` being absent means the list is complete.
+fn page(total: usize, offset: usize, results: Vec<Value>) -> Value {
+    let next = offset.saturating_add(results.len());
+    let mut out = json!({"total": total, "offset": offset, "shown": results.len(), "results": results});
+    if next < total {
+        out["next_offset"] = json!(next);
+        out["more"] = json!(format!("{} more. Call again with offset {next}, or narrow the request.", total - next));
+    }
+    out
+}
+
+/// `limit` and `offset` from the arguments, kept inside what a list may give.
+fn window(args: &Value, default: usize, max: usize) -> (usize, usize) {
+    // the browser build is 32-bit, where a plain `as usize` would wrap a huge number round to a small one
+    let size = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+    let limit = args["limit"].as_u64().map_or(default, size).clamp(1, max);
+    // an offset past 2^32 is past any project, and capping it keeps a 32-bit and a 64-bit build giving the same answer
+    (limit, args["offset"].as_u64().map_or(0, size).min(u32::MAX as usize))
+}
+
+/// A node as a list shows it: what it is called and where it sits. Fields it does not have are left out, not sent as null.
+fn list_row(n: &Node) -> Value {
+    let mut row = json!({"id": n.id, "title": n.title});
+    for (key, value) in [("type", &n.kind), ("plane", &n.plane), ("parent", &n.parent)] {
+        if let Some(v) = value {
+            row[key] = json!(v);
+        }
+    }
+    row
 }
 
 fn list_nodes(report: &Report, args: &Value) -> Value {
     let want = |k: &str| args[k].as_str();
-    let rows: Vec<Value> = report
+    let (limit, offset) = window(args, LIST_DEFAULT, LIST_MAX);
+    let below = want("under").map(|a| descendants(report, a));
+    let all: Vec<&Node> = report
         .graph
         .nodes()
         .filter(|n| want("type").is_none_or(|t| n.kind.as_deref() == Some(t)))
         .filter(|n| want("plane").is_none_or(|p| n.plane.as_deref() == Some(p)))
-        .filter(|n| want("under").is_none_or(|a| is_under(report, &n.id, a)))
-        .map(|n| json!({"id": n.id, "type": n.kind, "title": n.title, "plane": n.plane, "parent": n.parent}))
+        .filter(|n| below.as_ref().is_none_or(|d| d.contains(n.id.as_str())))
         .collect();
-    json!(rows)
+    page(all.len(), offset, all.iter().skip(offset).take(limit).map(|n| list_row(n)).collect())
 }
 
 fn contains_ci(hay: &str, needle_lc: &str) -> Option<usize> {
@@ -146,7 +215,7 @@ fn search(report: &Report, args: &Value) -> Result<Value, String> {
     if query.is_empty() {
         return Err("search needs a non-empty 'query'".into());
     }
-    let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 100) as usize;
+    let (limit, offset) = window(args, 20, 100);
     let mut rows = Vec::new();
     let mut total = 0;
     for n in report.graph.nodes().filter(|n| args["type"].as_str().is_none_or(|t| n.kind.as_deref() == Some(t))) {
@@ -190,11 +259,11 @@ fn search(report: &Report, args: &Value) -> Result<Value, String> {
             continue;
         }
         total += 1;
-        if rows.len() < limit {
+        if total > offset && rows.len() < limit {
             rows.push(json!({"id": n.id, "type": n.kind, "title": n.title, "matched": matched, "snippet": snip}));
         }
     }
-    Ok(json!({"total": total, "shown": rows.len(), "results": rows}))
+    Ok(page(total, offset, rows))
 }
 
 fn get_links(report: &Report, args: &Value) -> Result<Value, String> {
@@ -237,4 +306,116 @@ pub fn inbound_links(report: &Report, id: &str) -> Vec<Value> {
         .filter(|o| o.id != id)
         .flat_map(|o: &Node| o.links.iter().filter(|l| l.to == id).map(move |l| json!({"from": o.id, "type": l.kind})))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::report::check;
+
+    fn file(path: &str, text: &str) -> (String, String) {
+        (path.to_string(), text.to_string())
+    }
+
+    #[test]
+    fn a_list_row_leaves_out_what_the_node_does_not_have() {
+        let report = check(vec![
+            file("bare.md", "---\nid: bare\ntitle: Bare\n---\n"),
+            file("p.md", "---\nid: p\ntype: plane\ntitle: P\n---\n"),
+            file("full.md", "---\nid: full\ntype: component\ntitle: Full\nplane: p\nparent: bare\n---\n"),
+        ]);
+        let all = call(&report, "list_nodes", &json!({})).unwrap().unwrap();
+        let row = |id: &str| all["results"].as_array().unwrap().iter().find(|r| r["id"] == id).unwrap().clone();
+        let bare = row("bare");
+        assert_eq!(bare, json!({"id": "bare", "title": "Bare"}), "no null type, plane or parent: {bare}");
+        assert_eq!(
+            row("full"),
+            json!({"id": "full", "title": "Full", "type": "component", "plane": "p", "parent": "bare"})
+        );
+    }
+
+    #[test]
+    fn a_page_says_where_the_next_one_starts_only_when_there_is_one() {
+        let report =
+            check((0..5).map(|i| file(&format!("n{i}.md"), &format!("---\nid: n{i}\ntitle: N\n---\n"))).collect());
+        let list = |args: Value| call(&report, "list_nodes", &args).unwrap().unwrap();
+        let first = list(json!({"limit": 2}));
+        assert_eq!(
+            (first["total"].clone(), first["shown"].clone(), first["next_offset"].clone()),
+            (json!(5), json!(2), json!(2))
+        );
+        assert_eq!(first["results"][0]["id"], "n0");
+        let second = list(json!({"limit": 2, "offset": 2}));
+        assert_eq!((second["results"][0]["id"].clone(), second["next_offset"].clone()), (json!("n2"), json!(4)));
+        let last = list(json!({"limit": 2, "offset": 4}));
+        assert_eq!((last["shown"].clone(), last["results"][0]["id"].clone()), (json!(1), json!("n4")));
+        assert!(last.get("next_offset").is_none() && last.get("more").is_none(), "nothing more: {last}");
+        let s = call(&report, "search", &json!({"query": "n", "limit": 2, "offset": 4})).unwrap().unwrap();
+        assert_eq!((s["total"].clone(), s["shown"].clone(), s["offset"].clone()), (json!(5), json!(1), json!(4)));
+        assert!(s.get("next_offset").is_none());
+    }
+
+    #[test]
+    fn check_lists_the_first_findings_of_each_kind_and_counts_all_of_them() {
+        let mut files = vec![file(
+            "rule.md",
+            "---\nid: rule\ntype: rule\ntitle: r\nfields:\n  statement: Needs a note\n  severity: warn\n  applies_to: { type: component }\n  check: { require_fields: [note] }\n---\n",
+        )];
+        for i in 0..60 {
+            files.push(file(&format!("c{i:02}.md"), &format!("---\nid: c{i:02}\ntype: component\ntitle: C\n---\n")));
+        }
+        let report = check(files);
+        let first = call(&report, "check", &json!({})).unwrap().unwrap();
+        assert_eq!(first["failed_rules"].as_array().unwrap().len(), 50);
+        assert_eq!(first["totals"]["failed_rules"], 60);
+        assert!(first["more"].as_str().unwrap().contains("10 more findings"), "{first}");
+        let wider = call(&report, "check", &json!({"limit": 100})).unwrap().unwrap();
+        assert_eq!(wider["failed_rules"].as_array().unwrap().len(), 60);
+        assert!(wider.get("more").is_none(), "nothing is left out: {wider}");
+        assert_eq!(wider["ok"], first["ok"], "cutting the list does not change the verdict");
+        assert_eq!(standing(&report, None)["model"]["failed_rules"], 60, "what a write reports counts them all");
+        let one = standing(&report, Some("c07"));
+        assert_eq!(one["findings"]["failed_rules"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn under_finds_every_descendant_and_survives_a_cycle_and_a_long_chain() {
+        let node = |id: &str, parent: Option<&str>| {
+            file(
+                &format!("{id}.md"),
+                &format!(
+                    "---\nid: {id}\ntitle: T\n{}---\n",
+                    parent.map(|p| format!("parent: {p}\n")).unwrap_or_default()
+                ),
+            )
+        };
+        let under = |r: &Report, a: &str| -> Vec<String> {
+            let page = call(r, "list_nodes", &json!({"under": a, "limit": 200})).unwrap().unwrap();
+            page["results"].as_array().unwrap().iter().map(|x| x["id"].as_str().unwrap().to_string()).collect()
+        };
+        let tree = check(vec![
+            node("root", None),
+            node("k1", Some("root")),
+            node("k2", Some("k1")),
+            node("other", None),
+            node("orphan", Some("ghost")),
+        ]);
+        assert_eq!(under(&tree, "root"), ["k1", "k2"]);
+        assert_eq!(under(&tree, "k1"), ["k2"]);
+        assert_eq!(under(&tree, "ghost"), ["orphan"], "a parent that does not exist still has children");
+        assert!(under(&tree, "nope").is_empty());
+        let cycle = check(vec![node("a", Some("b")), node("b", Some("a"))]);
+        assert_eq!(under(&cycle, "a"), ["a", "b"], "a cycle ends the walk, it does not hang it");
+        // a long chain still answers, and quickly (walking up from every node cost the square of its depth)
+        let mut files = Vec::new();
+        for i in 0..3000 {
+            let parent = (i > 0).then(|| format!("n{:04}", i - 1));
+            files.push(node(&format!("n{i:04}"), parent.as_deref()));
+        }
+        let chain = check(files);
+        let started = std::time::Instant::now();
+        let page = call(&chain, "list_nodes", &json!({"under": "n0000", "limit": 1})).unwrap().unwrap();
+        assert_eq!(page["total"], 2999);
+        assert!(started.elapsed().as_secs() < 5, "took {:?}", started.elapsed());
+    }
 }
