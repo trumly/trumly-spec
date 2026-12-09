@@ -95,14 +95,30 @@ def is_str(x):
 
 
 # ---------- load ----------
+def plain_yaml(text):
+    """No anchors, aliases or tags (FORMAT.md: invalid_frontmatter), checked on the parser's events before anything is built."""
+    try:
+        for ev in yaml.parse(text, Loader=_Loader):
+            if isinstance(ev, yaml.AliasEvent):
+                return False
+            if isinstance(ev, (yaml.ScalarEvent, yaml.SequenceStartEvent, yaml.MappingStartEvent)):
+                if ev.anchor is not None or ev.tag is not None:
+                    return False
+    except (yaml.YAMLError, RecursionError):
+        return False
+    return True
+
+
 def parse_node(text):
     """Return (node, error_kind). One of the two is None."""
     m = FRONT.match(text.replace("\r\n", "\n"))
     if not m:
         return None, "invalid_frontmatter"
+    if not plain_yaml(m.group(1)):
+        return None, "invalid_frontmatter"
     try:
         fm = yaml.load(m.group(1), Loader=_Loader)
-    except yaml.YAMLError:
+    except (yaml.YAMLError, RecursionError):
         return None, "invalid_frontmatter"
     if not isinstance(fm, dict) or not jsonable(fm):
         return None, "invalid_frontmatter"

@@ -544,6 +544,7 @@ name = "trumly-core"
 version = "0.1.0"
 dependencies = [
  "saphyr",
+ "saphyr-parser",
  "serde_json",
 ]
 

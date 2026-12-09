@@ -145,11 +145,34 @@ pub fn node_from_map(fm: &Map<String, Value>, body: String) -> Result<Node, Pars
     })
 }
 
+/// Whether front matter is plain YAML: no anchors, aliases or tags, which FORMAT.md makes `invalid_frontmatter`. Checked on the
+/// parser's events, before anything is built, because building a document copies whatever an alias names: a few hundred bytes of
+/// nested aliases would otherwise expand to gigabytes before the result could be refused.
+fn plain_yaml(text: &str) -> bool {
+    use saphyr_parser::{Event, Parser};
+    for ev in Parser::new_from_str(text) {
+        match ev {
+            Err(_) | Ok((Event::Alias(_), _)) => return false,
+            Ok((Event::Scalar(_, _, anchor, tag), _)) if anchor != 0 || tag.is_some() => return false,
+            Ok((Event::SequenceStart(anchor, tag), _)) | Ok((Event::MappingStart(anchor, tag), _))
+                if anchor != 0 || tag.is_some() =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
 /// Parse the text of one node file.
 pub fn parse_node(text: &str) -> Result<Node, ParseError> {
     use ParseError::InvalidFrontmatter;
 
     let (yaml_text, body) = split_frontmatter(text).ok_or(InvalidFrontmatter)?;
+    if !plain_yaml(&yaml_text) {
+        return Err(InvalidFrontmatter);
+    }
     let docs = YamlOwned::load_from_str(&yaml_text).map_err(|_| InvalidFrontmatter)?;
     let doc = docs.first().ok_or(InvalidFrontmatter)?;
     match to_json(doc) {
@@ -194,6 +217,28 @@ mod tests {
     fn yaml_12_keeps_no_as_a_string() {
         let n = parse_node("---\nid: a\ntype: t\nfields:\n  x: no\n---\n").unwrap();
         assert_eq!(n.fields["x"], Value::String("no".into()));
+    }
+
+    #[test]
+    fn refuses_anchors_aliases_and_tags_before_expanding_them() {
+        // six levels of ten-fold aliases: a few hundred bytes that would load as about 47 MB
+        let mut fm = String::from("id: bomb\nfields:\n  a0: &a0 [x, x, x, x, x, x, x, x, x, x]\n");
+        for i in 1..=6 {
+            let refs = vec![format!("*a{}", i - 1); 10].join(", ");
+            fm.push_str(&format!("  a{i}: &a{i} [{refs}]\n"));
+        }
+        assert!(fm.len() < 600);
+        let started = std::time::Instant::now();
+        assert_eq!(parse_node(&format!("---\n{fm}---\n")).unwrap_err(), ParseError::InvalidFrontmatter);
+        assert!(started.elapsed().as_secs() < 1);
+        for bad in
+            ["id: a\nx: &k 1\ny: *k\n", "id: a\nx: &k [1]\n", "id: a\ntitle: !!str t\n", "id: a\nf: !custom {b: 1}\n"]
+        {
+            assert_eq!(parse_node(&format!("---\n{bad}---\n")).unwrap_err(), ParseError::InvalidFrontmatter, "{bad}");
+        }
+        // an ampersand or asterisk that is only text is fine
+        let n = parse_node("---\nid: a\ntitle: R&D, Tom & Jerry, 5 * 3\n---\n").unwrap();
+        assert_eq!(n.title, "R&D, Tom & Jerry, 5 * 3");
     }
 
     #[test]
