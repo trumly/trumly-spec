@@ -1,0 +1,34 @@
+{
+ "ghosts": [],
+ "load_errors": [
+  {
+   "file": "alias.md",
+   "kind": "invalid_frontmatter"
+  },
+  {
+   "file": "bomb.md",
+   "kind": "invalid_frontmatter"
+  },
+  {
+   "file": "tagged.md",
+   "kind": "invalid_frontmatter"
+  }
+ ],
+ "nodes": [
+  {
+   "body": "",
+   "fields": {},
+   "id": "ok",
+   "links": [],
+   "parent": null,
+   "plane": null,
+   "title": "R&D, Tom & Jerry, 5 * 3",
+   "type": "t"
+  }
+ ],
+ "results": [],
+ "structure": {
+  "errors": [],
+  "warnings": []
+ }
+}
