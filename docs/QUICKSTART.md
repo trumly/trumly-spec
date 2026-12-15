@@ -4,7 +4,7 @@ trumly keeps a design as a folder of Markdown files (one node per file) that you
 
 Run `trumly quickstart` any time to print this guide, and `trumly help` for every command.
 
-**Status: version 0.1, before 1.0.** The format is still growing. We expect changes to be additive (new fields, node types and checks that older projects simply ignore, and readers ignore what they do not know). A change that would break an existing project is called out in the release notes with how to migrate.
+**Status: version 0, a draft.** The format is still growing. We expect changes to be additive (new fields, node types and checks that older projects simply ignore, and readers ignore what they do not know). A change that would break an existing project is called out in the release notes with how to migrate.
 
 ## What you need
 
@@ -13,13 +13,13 @@ Run `trumly quickstart` any time to print this guide, and `trumly help` for ever
 - Rust 1.85 or newer with `cargo`, from [rustup.rs](https://rustup.rs). `rustup update` brings an older one up to date.
 - A C compiler and linker for Rust to use: the Xcode command line tools on macOS (`xcode-select --install`), `build-essential` or your distribution's equivalent on Linux.
 - A few minutes for the first build, and a network connection for it. After that trumly works offline, apart from fetching packs that are not built in.
-- Optional, for step 5: an AI client that supports MCP servers, such as Claude Code (the one we have tested), Cursor or VS Code.
+- Optional, for step 5: an AI client that can run local MCP servers, such as Claude Code.
 
 You do not need an account. The core packs are built into the program.
 
 ## 1. Install
 
-trumly is a Rust program. During the beta you get it by cloning the repository and building it with `cargo`. Ready-made downloads for each platform will follow once we have tested them. Cloning also gives you the worked example, the packs and the format spec.
+trumly is a Rust program. For now you get it by cloning the repository and building it with `cargo`. Ready-made downloads for each platform will follow once we have tested them. Cloning also gives you the worked example, the packs and the format spec.
 
     git clone https://github.com/trumly/trumly-spec
     cd trumly-spec
@@ -99,7 +99,7 @@ Find where it was installed, and the full path of your project:
 
 Start a new Claude Code session (in the project folder if you like) and ask it to use trumly. `claude mcp list` shows whether the server connected. Drop `--write` to let the agent read only.
 
-**Other clients** that run local MCP servers (Cursor, Windsurf, VS Code, Zed, Cline, Codex and Gemini CLI, among others) need a server entry with the same command and arguments. Most use this JSON; check your client's MCP settings for where it goes:
+**Other clients** that run local MCP servers need a server entry with the same command and arguments. Most use this JSON; check your client's MCP settings for where it goes:
 
     {
       "mcpServers": {

@@ -2,9 +2,9 @@
 
 trumly-spec is open source under the Apache License 2.0, and it is developed by Catchlove Ltd.
 
-## Issues and discussions
+## Issues and questions
 
-Problems with the specification, and proposed changes to it, are welcome as issues: please use the forms. Questions and ideas that are not yet a proposal belong in Discussions. Please include the smallest model or file that shows the problem.
+Problems with the specification, and proposed changes to it, are welcome as issues: please use the forms, and include the smallest model or file that shows the problem. Discussions are not open yet, so for questions and ideas that are not yet a proposal, write to us at hello@trumly.co for now.
 
 The maintainers decide what goes into the specification. A proposal is considered, not voted on, and a change to the file format or the rule language needs a conformance case.
 
