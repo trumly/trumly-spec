@@ -243,6 +243,10 @@ fn enriches_may_name_a_type_the_core_defines() {
 }
 
 fn with_pattern(default: &str) -> Pack {
+    with_pattern_fields(default, "")
+}
+
+fn with_pattern_fields(default: &str, pattern_fields: &str) -> Pack {
     let manifest = format!(
         "---\nid: w--pack\ntype: pack\nfields:\n  name: w\n  namespace: w\n  version: 1.0.0\n  license: MIT\n  publisher: Acme\n  use-when: when a thing happens many times\n  requires: [core@1]\n{default}---\n"
     );
@@ -250,7 +254,9 @@ fn with_pattern(default: &str) -> Pack {
         ("w--pack".to_string(), manifest),
         (
             "patterns/flow/pattern".to_string(),
-            "---\nid: pattern\ntype: pattern\ntitle: A flow\nfields:\n  root: start\n  description: A start and an end\n---\n".to_string(),
+            format!(
+                "---\nid: pattern\ntype: pattern\ntitle: A flow\nfields:\n  root: start\n  description: A start and an end\n{pattern_fields}---\n"
+            ),
         ),
         ("patterns/flow/start".to_string(), "---\nid: start\ntype: component\ntitle: Start\n---\n".to_string()),
     ];
@@ -262,7 +268,10 @@ fn a_default_pattern_must_be_one_of_the_packs_patterns() {
     let ok = with_pattern("  default-pattern: flow\n");
     assert_eq!(ok.default_pattern.as_deref(), Some("flow"));
     assert_eq!(ok.default_pattern().map(|s| s.name.as_str()), Some("flow"));
-    assert!(!lint(&[ok]).iter().any(|p| p.message.contains("default-pattern")));
+    // still read, as the starter and as repeatable, but deprecated: checking the pack says what to use instead
+    assert_eq!(ok.starters().iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["flow"]);
+    assert!(ok.sample("pattern", "flow").unwrap().repeatable);
+    assert!(says(&lint(&[ok]), "w", "default-pattern is deprecated"));
     let bad = with_pattern("  default-pattern: nope\n");
     assert!(says(&lint(&[bad]), "w", "default-pattern names “nope”"));
     let none = with_pattern("");
@@ -288,4 +297,33 @@ fn a_pack_may_ship_a_derived_value_and_its_links_and_types_are_checked() {
     // a type nobody defines
     let lonely = pack("b", "b", &[], &[("d", &d("{title}"))]);
     assert!(lint(&[lonely]).iter().any(|p| p.message.contains("“widget”")));
+}
+
+#[test]
+fn a_pattern_says_whether_a_project_may_have_many_of_it() {
+    let many = with_pattern_fields("  starter-patterns: [flow]\n", "  repeatable: true\n");
+    let flow = many.sample("pattern", "flow").unwrap();
+    assert!(flow.repeatable);
+    assert_eq!(flow.summary()["repeatable"], serde_json::json!(true));
+    assert_eq!(many.repeatable_patterns().len(), 1);
+    assert_eq!(many.starters().iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["flow"]);
+    assert!(!lint(&[many]).iter().any(|p| p.message.contains("deprecated")));
+    // the default is once per project, and a starter is not repeatable unless it says so
+    let once = with_pattern_fields("  starter-patterns: [flow]\n", "");
+    assert!(!once.sample("pattern", "flow").unwrap().repeatable);
+    assert!(once.repeatable_patterns().is_empty());
+    assert!(with_pattern("").starters().is_empty());
+    // anything but true or false is refused when the pack is read
+    let items = |v: &str| {
+        vec![
+            ("w--pack".to_string(), "---\nid: w--pack\ntype: pack\nfields:\n  name: w\n  namespace: w\n  version: 1.0.0\n  requires: [core@1]\n---\n".to_string()),
+            (
+                "patterns/flow/pattern".to_string(),
+                format!("---\nid: pattern\ntype: pattern\ntitle: A flow\nfields:\n  root: start\n  repeatable: {v}\n---\n"),
+            ),
+            ("patterns/flow/start".to_string(), "---\nid: start\ntype: component\ntitle: Start\n---\n".to_string()),
+        ]
+    };
+    let err = pack_from_texts("w", items("yes please")).unwrap_err();
+    assert!(err.contains("repeatable must be true or false"), "{err}");
 }

@@ -215,8 +215,11 @@ A pack is described by a manifest, a node of type `pack`, whose id is `<namespac
   `enrichment` (everything else, the default).
 - `publisher`: who made the pack and answers for it.
 - `use-when`: one sentence, at most 200 characters, on when to reach for the pack. Lists and agents show it.
-- `default-pattern`: optional. The name of one of the pack's patterns (a folder under `patterns/`) to lift as "another one" when the pack is used many times in one project: a flow per scenario, a lifecycle per thing with states. Tools offer it as "Add another" and give it a fresh id prefix and title each time. It must name a pattern the pack has.
-- `starter-patterns`: optional list. The names of patterns the pack has that tools offer as "Include starter patterns" when someone adds the pack: ready-made starting points. When it is empty, the `default-pattern` alone is offered. Each must name a pattern the pack has.
+- `starter-patterns`: optional list. The names of patterns the pack has that tools offer as "Include starter patterns" when someone adds
+  the pack: ready-made starting points. Each must name a pattern the pack has.
+- `default-pattern`: deprecated. Older versions name one pattern here. Tools still read it, because a published version never changes:
+  as the starter when `starter-patterns` is empty, and as a pattern that can be added again, as if it said `repeatable: true`. A new
+  version uses `starter-patterns` and the pattern's own `repeatable` instead, and checking the pack warns when it still names one.
 - `license`: optional. The licence the pack is published under, as an SPDX identifier such as `Apache-2.0`.
 - `enriches`: the core packs an enrichment pack adds detail to (`design`, `plan`...). It helps people and agents choose and is
   not a dependency. An enrichment pack `requires` the core (`core@1`) so its definitions have core nodes to attach to.
@@ -310,11 +313,12 @@ scheme, a starter layer. `pattern.md` is a node with `id: pattern` and `type: pa
 | `optional` | Packs it also uses when the project has them. Nodes that need one are left out of a project without it. |
 | `root` | The id of the node in the folder that the rest hang from. It must be one of the pattern's nodes. |
 | `prefix` | The id prefix suggested when the pattern is added. |
+| `repeatable` | `true` when a project may have many of it (a flow per scenario, a service per service): tools offer to add another, with its own title and id prefix. `false`, the default, for something a project has once, such as a naming scheme. |
 
 The other nodes in the folder are the pattern's content; the ones that belong under the root name it as their `parent`. When a pattern is
 added, its nodes get new ids built from the prefix, the links between them follow, and each records where it came from in
 `from-pattern: <pack>/<pattern>`, so a tool can tell which patterns a project has used and offer the ones that now have more to add.
-A pack's manifest names its `default-pattern` and `starter-patterns` (section 4).
+A pack's manifest names its `starter-patterns`, the ones offered when the pack is added (section 4).
 
 **Examples.** An example shows the pack in use: `example.md` is a node with `id: example` and `type: example`, with `title`, `description`,
 `use` (as above) and `requires`, and the rest of the folder is a whole small project. An example, with the packs it requires, MUST check

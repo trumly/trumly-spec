@@ -45,7 +45,7 @@ fn read_tools() -> Vec<Value> {
          "description": "One example in full: every node, in the shape put_node takes. Use it to see how a pack is meant to be used before you model something similar. Name the pack and the example.",
          "inputSchema": {"type": "object", "properties": {"pack": {"type": "string"}, "name": {"type": "string"}}, "required": ["pack", "name"]}}),
         json!({"name": "list_patterns",
-         "description": "The reusable patterns that come with the packs this project has installed: small fragments (publish and subscribe, record a decision) you can lift into this project. Each names its root node, and `default` marks the one a pack names for adding another instance (a flow, a lifecycle). `lifted` lists patterns already partly in this project: what fits now and what is waiting on a pack the project lacks. Open one with get_pattern.",
+         "description": "The reusable patterns that come with the packs this project has installed: small fragments (publish and subscribe, record a decision) you can lift into this project. Each names its root node; `repeatable` marks one a project may have many of (a flow, a service), and `starter` one that comes with the pack when it is added. `lifted` lists patterns already partly in this project: what fits now and what is waiting on a pack the project lacks. Open one with get_pattern.",
          "inputSchema": {"type": "object", "properties": {}}}),
         json!({"name": "get_pattern",
          "description": "One pattern in full: the nodes and the root they hang from. Copy the nodes into this project with put_node, giving each an id of your own (use the pattern's prefix) and pointing its links at your own nodes; set `fields.from-pattern` on every node you add to the `record_origin` value get_pattern gives (so list_patterns and add_pack can tell what is already here), and leave out nodes whose links point at a pack the project does not have yet.",
@@ -231,9 +231,8 @@ impl Server {
                             v["pack"] = json!(p.name);
                             v["version"] = json!(p.version);
                             v["installed"] = json!(installed_version);
-                            v["default"] =
-                                json!(s.kind == "pattern" && p.default_pattern.as_deref() == Some(s.name.as_str()));
-                            v["starter"] = json!(s.kind == "pattern" && p.starter_patterns.contains(&s.name));
+                            // `repeatable` is in the summary; `starter` says it comes with the pack when it is added
+                            v["starter"] = json!(s.kind == "pattern" && p.starters().iter().any(|x| x.name == s.name));
                             v["missing"] = json!(
                                 s.requires
                                     .iter()
@@ -292,11 +291,13 @@ impl Server {
                 let rows: Vec<Value> = lib.entries.iter().map(|e| {
                     let p = &e.pack;
                     let mut v = json!({"name": p.name, "title": p.title, "version": p.version, "description": p.description, "role": p.role, "use_when": p.use_when, "enriches": p.enriches, "requires": p.requires, "optional": p.optional, "includes": p.includes, "license": p.license, "publisher": p.publisher});
-                    if let Some(d) = p.default_pattern() {
-                        v["default_pattern"] = json!(d.name);
+                    let starters: Vec<&str> = p.starters().iter().map(|s| s.name.as_str()).collect();
+                    if !starters.is_empty() {
+                        v["starter_patterns"] = json!(starters);
                     }
-                    if !p.starter_patterns.is_empty() {
-                        v["starter_patterns"] = json!(p.starter_patterns);
+                    let repeatable: Vec<&str> = p.repeatable_patterns().iter().map(|s| s.name.as_str()).collect();
+                    if !repeatable.is_empty() {
+                        v["repeatable_patterns"] = json!(repeatable);
                     }
                     v["tier"] = json!(tier_of(e.source));
                     // what add_pack will take: not a withdrawn version, and not a deprecated pack the project lacks
@@ -406,25 +407,25 @@ impl Server {
                 out["added"] = json!(count(|a| a.added.len()));
                 out["updated"] = json!(count(|a| a.updated.len()));
                 out["failed_rules_before"] = before["model"]["failed_rules"].clone();
-                // a pack used many times says which pattern to lift for another one; get_pattern gives its nodes
-                let defaults: Vec<Value> = done
+                // the patterns a project may have many of (a flow per scenario, a service per service); get_pattern gives their nodes
+                let repeatable: Vec<Value> = done
                     .iter()
                     .filter_map(|(n, _)| all.iter().find(|p| p.name == *n))
-                    .filter_map(|p| {
-                        p.default_pattern().map(
-                            |s| json!({"pack": p.name, "name": s.name, "title": s.title, "description": s.description}),
+                    .flat_map(|p| {
+                        p.repeatable_patterns().into_iter().map(
+                            move |s| json!({"pack": p.name, "name": s.name, "title": s.title, "description": s.description}),
                         )
                     })
                     .collect();
-                if !defaults.is_empty() {
-                    out["default_patterns"] = json!(defaults);
+                if !repeatable.is_empty() {
+                    out["repeatable_patterns"] = json!(repeatable);
                 }
                 // the patterns a pack lists as worth adding with it
                 let starters: Vec<Value> = done
                     .iter()
                     .filter_map(|(n, _)| all.iter().find(|p| p.name == *n))
                     .flat_map(|p| {
-                        p.starter_patterns.iter().filter_map(|sn| p.sample("pattern", sn)).map(
+                        p.starters().into_iter().map(
                             move |s| json!({"pack": p.name, "name": s.name, "title": s.title, "description": s.description}),
                         )
                     })
@@ -455,7 +456,7 @@ impl Server {
                     out["warnings"] = json!(warnings);
                 }
                 if !warnings.is_empty()
-                    || ["default_patterns", "starter_patterns", "works_with"].iter().any(|k| out.get(*k).is_some())
+                    || ["repeatable_patterns", "starter_patterns", "works_with"].iter().any(|k| out.get(*k).is_some())
                 {
                     out["notice"] = json!(PACK_TEXT_NOTICE);
                 }

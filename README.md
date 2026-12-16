@@ -7,7 +7,7 @@
 
 The file format, rules language, reference core, command line, MCP server and core packs for trumly: a system's design, kept as a typed graph in git. Open source (Apache-2.0).
 
-**Status: version 0.1, before 1.0.** The format is still growing. We expect changes to be additive (new fields, node types and checks that older projects simply ignore, and readers ignore what they do not know). A change that would break an existing project is called out in the release notes with how to migrate.
+**Status: version 0, a draft.** The format is still growing. We expect changes to be additive (new fields, node types and checks that older projects simply ignore, and readers ignore what they do not know). A change that would break an existing project is called out in the release notes with how to migrate.
 
     trumly quickstart      # a short guide to getting going
     trumly help            # every command

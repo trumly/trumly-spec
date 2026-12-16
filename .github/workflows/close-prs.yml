@@ -20,6 +20,6 @@ jobs:
             await github.rest.issues.createComment({
               ...context.repo,
               issue_number: context.issue.number,
-              body: "Thank you for the interest. We are not accepting pull requests yet, so this one has been closed. Please open an issue or start a discussion instead; see CONTRIBUTING.md.",
+              body: "Thank you for the interest. We are not accepting pull requests yet, so this one has been closed. Please open an issue or write to hello@trumly.co instead; see CONTRIBUTING.md.",
             });
             await github.rest.pulls.update({ ...context.repo, pull_number: context.issue.number, state: "closed" });

@@ -38,9 +38,11 @@ pub struct Pack {
     pub enriches: Vec<String>,
     /// one sentence on when to reach for this pack, shown wherever packs are listed
     pub use_when: String,
-    /// the pattern (a folder under `patterns/`) to lift as "another one" when the pack is used many times in a project: a flow, a lifecycle
+    /// deprecated (December 2026): `default-pattern` in older manifests. It is still read, as the starter when `starter-patterns` is
+    /// empty and as a pattern that can be added again (`repeatable`), because published versions never change. New versions use
+    /// `starter-patterns` and the pattern's own `repeatable`, and `pack check` warns when one still names it.
     pub default_pattern: Option<String>,
-    /// the patterns offered with "Include starter patterns" when the pack is added; the default pattern alone when empty
+    /// the patterns offered with "Include starter patterns" when the pack is added (see `starters`)
     pub starter_patterns: Vec<String>,
     /// packs that must already be in the project (or come along in the same add)
     pub requires: Vec<String>,
@@ -74,6 +76,9 @@ pub struct Sample {
     pub root: Option<String>,
     /// patterns only: the id prefix used when it is inserted
     pub prefix: Option<String>,
+    /// patterns only: a project may have many of it (a flow per scenario, a service per service), so tools offer to add another,
+    /// with its own title and prefix. A naming scheme, say, is had once.
+    pub repeatable: bool,
     /// (node id, file text) of the nodes; the manifest is not among them
     pub files: Vec<(String, String)>,
 }
@@ -249,6 +254,13 @@ fn manifest_problems(all: &[Pack], p: &Pack, push: &mut impl FnMut(&'static str,
             push(
                 "error",
                 format!("default-pattern names “{d}”, which is not one of its patterns (a folder under patterns/)."),
+            );
+        } else {
+            push(
+                "warning",
+                format!(
+                    "default-pattern is deprecated. List “{d}” in starter-patterns if it should come with the pack, and give the pattern repeatable: true if a project can have many of it."
+                ),
             );
         }
     }
@@ -757,7 +769,14 @@ pub fn pack_from_texts(label: &str, items: Vec<(String, String)>) -> Result<Pack
             return Err(format!("{}: node '{}' must have fields.pack: {tag}", dir.display(), n.id));
         }
     }
-    let samples = read_samples(label, sample_items)?;
+    let mut samples = read_samples(label, sample_items)?;
+    let default_pattern = text("default-pattern").filter(|d| !d.trim().is_empty());
+    // an older manifest's default-pattern was the one to add again: it still is
+    if let Some(d) = &default_pattern {
+        for s in samples.iter_mut().filter(|s| s.kind == "pattern" && s.name == *d) {
+            s.repeatable = true;
+        }
+    }
     let title = Some(m.title.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or_else(|| name.clone());
     Ok(Pack {
         title,
@@ -767,7 +786,7 @@ pub fn pack_from_texts(label: &str, items: Vec<(String, String)>) -> Result<Pack
         role: text("role").unwrap_or_else(|| "enrichment".to_string()),
         enriches,
         use_when: text("use-when").unwrap_or_default(),
-        default_pattern: text("default-pattern").filter(|d| !d.trim().is_empty()),
+        default_pattern,
         starter_patterns,
         name,
         version,
@@ -783,7 +802,11 @@ pub fn pack_from_texts(label: &str, items: Vec<(String, String)>) -> Result<Pack
 impl Sample {
     /// enough to list and choose from
     pub fn summary(&self) -> Value {
-        json!({"kind": self.kind, "name": self.name, "title": self.title, "description": self.description, "use": self.usage, "requires": self.requires, "optional": self.optional, "root": self.root, "nodes": self.files.len()})
+        let mut v = json!({"kind": self.kind, "name": self.name, "title": self.title, "description": self.description, "use": self.usage, "requires": self.requires, "optional": self.optional, "root": self.root, "nodes": self.files.len()});
+        if self.kind == "pattern" {
+            v["repeatable"] = json!(self.repeatable);
+        }
+        v
     }
     /// the summary plus every node, in the shape `get_node` and `put_node` use
     pub fn full(&self) -> Value {
@@ -802,9 +825,21 @@ impl Pack {
     pub fn sample(&self, kind: &str, name: &str) -> Option<&Sample> {
         self.samples.iter().find(|s| s.kind == kind && s.name == name)
     }
-    /// the pattern to lift as "another one" (`default-pattern` in the manifest), if the pack names one that it has
+    /// the deprecated `default-pattern`, if the manifest names one the pack has
     pub fn default_pattern(&self) -> Option<&Sample> {
         self.default_pattern.as_deref().and_then(|d| self.sample("pattern", d))
+    }
+    /// the patterns to offer when the pack is added: `starter-patterns`, or, in an older manifest without them, its `default-pattern`
+    pub fn starters(&self) -> Vec<&Sample> {
+        if self.starter_patterns.is_empty() {
+            self.default_pattern().into_iter().collect()
+        } else {
+            self.starter_patterns.iter().filter_map(|n| self.sample("pattern", n)).collect()
+        }
+    }
+    /// the patterns a project may have many of, offered as "add another"
+    pub fn repeatable_patterns(&self) -> Vec<&Sample> {
+        self.samples.iter().filter(|s| s.kind == "pattern" && s.repeatable).collect()
     }
 }
 
@@ -843,6 +878,10 @@ fn read_samples(label: &str, items: Vec<(String, String, String)>) -> Result<Vec
         if usage != "starter" && usage != "inspiration" {
             return Err(format!("{label}/{folder}/{kind}.md: use must be starter or inspiration"));
         }
+        let repeatable = match m.fields.get("repeatable") {
+            None => false,
+            Some(v) => v.as_bool().ok_or(format!("{label}/{folder}/{kind}.md: repeatable must be true or false"))?,
+        };
         let root = text("root");
         if kind == "pattern" && root.as_ref().is_none_or(|r| !files.iter().any(|(id, _)| id == r)) {
             return Err(format!("{label}/{folder}/pattern.md: root must name one of the pattern's nodes"));
@@ -857,6 +896,7 @@ fn read_samples(label: &str, items: Vec<(String, String, String)>) -> Result<Vec
             optional: list("optional"),
             root,
             prefix: text("prefix"),
+            repeatable: kind == "pattern" && repeatable,
             files,
         });
     }
